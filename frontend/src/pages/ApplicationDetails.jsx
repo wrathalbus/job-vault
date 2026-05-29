@@ -11,7 +11,9 @@ import {
   XCircle
 } from 'lucide-react';
 
-const API_BASE = 'http://localhost:8000';
+import config from  '../../config.js';
+
+const API_BASE = config.API_BASE;
 
 export default function ApplicationDetails({ appId, onNavigate }) {
   const [app, setApp] = useState(null);

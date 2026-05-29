@@ -15,7 +15,9 @@ import {
   Clock 
 } from 'lucide-react';
 
-const API_BASE = 'http://localhost:8000';
+import config from '../../config.js';
+
+const API_BASE = config.API_BASE;
 
 export default function Dashboard({ onNavigate, onViewDetails }) {
   const [applications, setApplications] = useState([]);

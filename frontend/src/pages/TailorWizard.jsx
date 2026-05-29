@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import axios from 'axios';
 import { 
   ArrowLeft, 
@@ -13,7 +13,9 @@ import {
   Maximize2
 } from 'lucide-react';
 
-const API_BASE = 'http://localhost:8000';
+import config from '../../config.js';
+
+const API_BASE = config.API_BASE;
 
 export default function TailorWizard({ onNavigate }) {
   // Wizard steps: 'input' -> 'loading' -> 'edit_preview'
@@ -24,6 +26,11 @@ export default function TailorWizard({ onNavigate }) {
   const [jobTitle, setJobTitle] = useState('');
   const [jobDescription, setJobDescription] = useState('');
   const [baseResumeFile, setBaseResumeFile] = useState(null);
+  const [provider, setProvider] = useState('gemini');
+  const [ollamaModel, setOllamaModel] = useState('');
+  const [ollamaModels, setOllamaModels] = useState([]);
+  const [ollamaModelsLoading, setOllamaModelsLoading] = useState(false);
+  const [ollamaModelsError, setOllamaModelsError] = useState('');
   
   // API Responses
   const [baseResumePath, setBaseResumePath] = useState('');
@@ -36,6 +43,33 @@ export default function TailorWizard({ onNavigate }) {
   const [error, setError] = useState(null);
 
   const fileInputRef = useRef(null);
+
+  const loadOllamaModels = useCallback(async () => {
+    setOllamaModelsLoading(true);
+    setOllamaModelsError('');
+    try {
+      const res = await axios.get(`${API_BASE}/api/ollama-models`);
+      const models = Array.isArray(res.data) ? res.data.filter(Boolean) : [];
+      setOllamaModels(models);
+      setOllamaModel((current) => current && models.includes(current) ? current : models[0] || '');
+      if (models.length === 0) {
+        setOllamaModelsError('No Ollama models found. Pull a model locally, then refresh this list.');
+      }
+    } catch (err) {
+      console.error(err);
+      setOllamaModels([]);
+      setOllamaModel('');
+      setOllamaModelsError(err.response?.data?.detail || 'Unable to fetch Ollama models.');
+    } finally {
+      setOllamaModelsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (provider === 'ollama') {
+      loadOllamaModels();
+    }
+  }, [provider, loadOllamaModels]);
 
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files[0]) {
@@ -61,16 +95,23 @@ export default function TailorWizard({ onNavigate }) {
       setError('Please fill in all company, job title, and description fields.');
       return;
     }
+    if (provider === 'ollama' && !ollamaModel) {
+      setError(ollamaModelsError || 'Please select an Ollama model before generating.');
+      return;
+    }
 
     setError(null);
     setStep('loading');
     
     // Animate loading messages
+    const isOllama = provider === 'ollama';
     const msgs = [
       'Extracting text from base resume...',
       'Analyzing requirements in job description...',
       'Identifying skill and experience overlap...',
-      'Calling Gemini API to rewrite summary & bullet points...',
+      isOllama 
+        ? `Calling local Ollama (${ollamaModel}) to rewrite summary & bullet points...`
+        : 'Calling Gemini API to rewrite summary & bullet points...',
       'Structuring tailored content into JSON format...',
       'Refining accomplishments using STAR method...'
     ];
@@ -87,6 +128,8 @@ export default function TailorWizard({ onNavigate }) {
     formData.append('company_name', companyName);
     formData.append('job_title', jobTitle);
     formData.append('job_description', jobDescription);
+    formData.append('provider', provider);
+    formData.append('ollama_model', ollamaModel);
 
     try {
       const res = await axios.post(`${API_BASE}/api/tailor`, formData, {
@@ -119,7 +162,7 @@ export default function TailorWizard({ onNavigate }) {
       onNavigate('dashboard');
     } catch (err) {
       console.error(err);
-      alert(err.response?.data?.detail || 'Failed to save application');
+      setError(err.response?.data?.detail || 'Failed to save application');
     }
   };
 
@@ -183,6 +226,42 @@ export default function TailorWizard({ onNavigate }) {
   // Accordion active sections state
   const [activeAccordion, setActiveAccordion] = useState('summary');
 
+  const getNameParts = (name = '') => {
+    const parts = name.trim().split(/\s+/);
+    if (parts.length <= 1) {
+      return { first: name, rest: '' };
+    }
+    return { first: parts[0], rest: parts.slice(1).join(' ') };
+  };
+
+  const SectionHeader = ({ title }) => (
+    <div className="flex items-center gap-3 mt-5 mb-2">
+      <div className="w-20 h-1.5 bg-black shrink-0"></div>
+      <h2 className="text-[16px] font-normal text-black leading-none">{title}</h2>
+    </div>
+  );
+
+  const BulletList = ({ bullets = [] }) => (
+    <div className="space-y-0.5">
+      {bullets.map((bullet, idx) => (
+        <div key={idx} className="grid grid-cols-[12px_1fr] gap-1 text-[11px] leading-snug text-black">
+          <span className="text-[#2e7acb] leading-snug">&#9702;</span>
+          <span>{bullet}</span>
+        </div>
+      ))}
+    </div>
+  );
+
+  const previewName = getNameParts(tailoredResume?.name || '');
+  const previewSkillRows = tailoredResume?.skills ? [
+    ['Languages', tailoredResume.skills.languages],
+    ['GenAI & LLMs', tailoredResume.skills.genai_llms],
+    ['Frameworks', tailoredResume.skills.frameworks_tools],
+    ['MLOps & Cloud', tailoredResume.skills.mlops_cloud],
+    ['Databases', tailoredResume.skills.databases],
+    ['Other', tailoredResume.skills.other],
+  ].filter(([, items]) => items?.length > 0) : [];
+
   return (
     <div className="flex-1 w-full max-w-7xl mx-auto px-4 py-8">
       {/* Wizard Header */}
@@ -241,6 +320,66 @@ export default function TailorWizard({ onNavigate }) {
                     className="w-full px-4 py-2.5 bg-slate-900 border border-slate-700/60 rounded-xl text-gray-200 focus:outline-none focus:border-blue-500 transition-colors"
                   />
                 </div>
+              </div>
+            </div>
+
+            {/* AI Model Settings Card */}
+            <div className="glass-panel p-6 rounded-2xl">
+              <h3 className="text-xl font-bold text-white mb-4 flex items-center gap-2">
+                <Sparkles size={18} className="text-blue-400" />
+                AI Model Settings
+              </h3>
+              
+              <div className="flex flex-col gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Model Provider</label>
+                  <select
+                    value={provider}
+                    onChange={(e) => setProvider(e.target.value)}
+                    className="w-full px-4 py-2.5 bg-slate-900 border border-slate-700/60 rounded-xl text-gray-200 focus:outline-none focus:border-blue-500 transition-colors cursor-pointer"
+                  >
+                    <option value="gemini" className="bg-slate-950">Google Gemini</option>
+                    <option value="ollama" className="bg-slate-950">Local Ollama</option>
+                  </select>
+                </div>
+
+                {provider === 'ollama' && (
+                  <div>
+                    <div className="flex items-center justify-between mb-2 gap-3">
+                      <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Ollama Model</label>
+                      <button
+                        type="button"
+                        onClick={loadOllamaModels}
+                        disabled={ollamaModelsLoading}
+                        className="text-xs text-blue-300 hover:text-blue-200 disabled:text-gray-500 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        {ollamaModelsLoading ? 'Loading...' : 'Refresh'}
+                      </button>
+                    </div>
+                    <select
+                      required
+                      value={ollamaModel}
+                      onChange={(e) => setOllamaModel(e.target.value)}
+                      disabled={ollamaModelsLoading || ollamaModels.length === 0}
+                      className="w-full px-4 py-2.5 bg-slate-900 border border-slate-700/60 rounded-xl text-gray-200 focus:outline-none focus:border-blue-500 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:text-gray-500"
+                    >
+                      {ollamaModels.length === 0 ? (
+                        <option value="" className="bg-slate-950">
+                          {ollamaModelsLoading ? 'Loading models...' : 'No models available'}
+                        </option>
+                      ) : (
+                        ollamaModels.map((model) => (
+                          <option key={model} value={model} className="bg-slate-950">
+                            {model}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    {ollamaModelsError && (
+                      <p className="text-xs text-red-400 mt-2">{ollamaModelsError}</p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -560,6 +699,33 @@ export default function TailorWizard({ onNavigate }) {
                         />
                       </div>
                       <div>
+                        <label className="text-xs text-gray-400 block mb-1">GenAI & LLMs (comma separated)</label>
+                        <input
+                          type="text"
+                          value={tailoredResume.skills.genai_llms?.join(', ') || ''}
+                          onChange={(e) => handleSkillsChange('genai_llms', e.target.value)}
+                          className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700/60 rounded-lg text-gray-200 text-sm focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-400 block mb-1">MLOps & Cloud (comma separated)</label>
+                        <input
+                          type="text"
+                          value={tailoredResume.skills.mlops_cloud?.join(', ') || ''}
+                          onChange={(e) => handleSkillsChange('mlops_cloud', e.target.value)}
+                          className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700/60 rounded-lg text-gray-200 text-sm focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-400 block mb-1">Databases (comma separated)</label>
+                        <input
+                          type="text"
+                          value={tailoredResume.skills.databases?.join(', ') || ''}
+                          onChange={(e) => handleSkillsChange('databases', e.target.value)}
+                          className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700/60 rounded-lg text-gray-200 text-sm focus:outline-none"
+                        />
+                      </div>
+                      <div>
                         <label className="text-xs text-gray-400 block mb-1">Other Skills (comma separated)</label>
                         <input
                           type="text"
@@ -723,12 +889,25 @@ export default function TailorWizard({ onNavigate }) {
             </div>
             
             {/* The white resume sheet */}
-            <div className="bg-white text-slate-800 p-8 rounded-xl shadow-2xl border border-slate-200 overflow-y-auto max-h-[85vh] text-[10px] leading-relaxed select-text font-serif">
+            <div className="bg-white text-black px-9 py-8 rounded-xl shadow-2xl border border-slate-200 overflow-y-auto max-h-[85vh] text-[11px] leading-snug select-text font-sans">
               {/* Header */}
-              <div className="text-center border-b border-blue-800 pb-3 mb-4">
-                <h1 className="text-xl font-bold font-sans text-blue-900 uppercase tracking-wide leading-none">{tailoredResume.name}</h1>
-                <div className="text-slate-500 text-[8px] mt-1.5 flex flex-wrap justify-center gap-x-2 gap-y-0.5 font-sans">
-                  {tailoredResume.contact.email && <span>{tailoredResume.contact.email}</span>}
+              <div className="grid grid-cols-[1fr_190px] gap-6 mb-12">
+                <div>
+                  <h1 className="text-[38px] leading-none font-normal">
+                    <span className="text-gray-500">{previewName.first}</span>
+                    {previewName.rest && <span className="text-black"> {previewName.rest}</span>}
+                  </h1>
+                  {tailoredResume.title && (
+                    <div className="mt-5 text-[20px] italic text-black">{tailoredResume.title}</div>
+                  )}
+                </div>
+                <div className="text-right italic text-[11px] leading-tight text-black [&>span]:hidden">
+                  {tailoredResume.contact.location && <div>{tailoredResume.contact.location}</div>}
+                  {tailoredResume.contact.phone && <div>{tailoredResume.contact.phone}</div>}
+                  {tailoredResume.contact.email && <div>{tailoredResume.contact.email}</div>}
+                  {tailoredResume.contact.linkedin && <div>{tailoredResume.contact.linkedin}</div>}
+                  {tailoredResume.contact.github && <div>{tailoredResume.contact.github}</div>}
+                  {tailoredResume.contact.website && <div>{tailoredResume.contact.website}</div>}
                   {tailoredResume.contact.phone && <span>• {tailoredResume.contact.phone}</span>}
                   {tailoredResume.contact.location && <span>• {tailoredResume.contact.location}</span>}
                   {tailoredResume.contact.linkedin && <span>• {tailoredResume.contact.linkedin}</span>}
@@ -738,25 +917,50 @@ export default function TailorWizard({ onNavigate }) {
 
               {/* Summary */}
               {tailoredResume.summary && (
-                <div className="mb-4">
-                  <h2 className="text-[10px] font-bold font-sans text-blue-900 border-b border-slate-300 uppercase tracking-wide pb-0.5 mb-1.5">Professional Summary</h2>
-                  <p className="text-slate-700 text-justify">{tailoredResume.summary}</p>
+                <div>
+                  <SectionHeader title="Summary" />
+                  <p className="text-[11.5px] leading-snug text-justify text-black">{tailoredResume.summary}</p>
                 </div>
               )}
 
               {/* Work Experience */}
               {tailoredResume.experience && tailoredResume.experience.length > 0 && (
-                <div className="mb-4">
-                  <h2 className="text-[10px] font-bold font-sans text-blue-900 border-b border-slate-300 uppercase tracking-wide pb-0.5 mb-1.5">Work Experience</h2>
-                  <div className="flex flex-col gap-3">
+                <div>
+                  <SectionHeader title="Experience" />
+                  <div className="flex flex-col gap-2">
                     {tailoredResume.experience.map((exp, expIdx) => (
-                      <div key={expIdx}>
-                        <div className="flex justify-between items-baseline font-sans text-[9px]">
+                      <div key={expIdx} className="grid grid-cols-[80px_1fr] gap-3">
+                        <div className="text-right text-[11px] leading-tight text-black">
+                          <div>{exp.start_date}</div>
+                          {exp.end_date && <div>{exp.end_date}</div>}
+                        </div>
+                        <div>
+                          <div className="text-[11.5px] leading-tight">
+                            <span className="font-bold">{exp.position}</span>
+                            {exp.company && <span>, <span className="italic">{exp.company}</span></span>}
+                            {exp.location && <span>, {exp.location}</span>}
+                          </div>
+                          {exp.sub_headings?.length > 0 ? (
+                            <div className="mt-1 space-y-1">
+                              {exp.sub_headings.map((sub, subIdx) => (
+                                <div key={subIdx}>
+                                  <BulletList bullets={sub.bullets?.length ? [`${sub.title}: ${sub.bullets[0]}`] : [sub.title]} />
+                                  {sub.bullets?.length > 1 && <BulletList bullets={sub.bullets.slice(1)} />}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="mt-1">
+                              <BulletList bullets={exp.description || []} />
+                            </div>
+                          )}
+                        </div>
+                        <div className="hidden">
                           <span className="font-bold text-slate-800">{exp.position}</span>
                           <span className="text-slate-500 font-medium">{exp.start_date} – {exp.end_date}</span>
                         </div>
-                        <div className="italic text-slate-600 font-sans text-[8.5px] mb-1">{exp.company}</div>
-                        <ul className="list-disc pl-4 text-slate-700 space-y-0.5">
+                        <div className="hidden">{exp.company}</div>
+                        <ul className="hidden">
                           {exp.description?.map((bullet, bulletIdx) => (
                             <li key={bulletIdx} className="text-justify">{bullet}</li>
                           ))}
@@ -769,18 +973,28 @@ export default function TailorWizard({ onNavigate }) {
 
               {/* Projects */}
               {tailoredResume.projects && tailoredResume.projects.length > 0 && (
-                <div className="mb-4">
-                  <h2 className="text-[10px] font-bold font-sans text-blue-900 border-b border-slate-300 uppercase tracking-wide pb-0.5 mb-1.5">Projects</h2>
-                  <div className="flex flex-col gap-3">
+                <div>
+                  <SectionHeader title="Projects" />
+                  <div className="flex flex-col gap-2">
                     {tailoredResume.projects.map((proj, projIdx) => (
-                      <div key={projIdx}>
-                        <div className="flex justify-between items-baseline font-sans text-[9px]">
+                      <div key={projIdx} className="grid grid-cols-[80px_1fr] gap-3">
+                        <div className="text-right text-[11px] text-black">Project</div>
+                        <div>
+                          <div className="text-[11.5px] leading-tight">
+                            <span className="font-bold">{proj.name}</span>
+                            {proj.description && <span>, <span className="italic">{proj.description}</span></span>}
+                          </div>
+                          <div className="mt-1">
+                            <BulletList bullets={proj.bullets?.length ? proj.bullets : (proj.technologies?.length ? [`Technologies: ${proj.technologies.join(', ')}`] : [])} />
+                          </div>
+                        </div>
+                        <div className="hidden">
                           <span className="font-bold text-slate-800">{proj.name}</span>
                           {proj.technologies && (
                             <span className="text-slate-500 font-medium italic text-[8.5px]">Technologies: {proj.technologies.join(', ')}</span>
                           )}
                         </div>
-                        <p className="text-slate-700 mt-0.5 text-justify">{proj.description}</p>
+                        <p className="hidden">{proj.description}</p>
                       </div>
                     ))}
                   </div>
@@ -788,10 +1002,18 @@ export default function TailorWizard({ onNavigate }) {
               )}
 
               {/* Skills */}
-              {tailoredResume.skills && (
-                <div className="mb-4">
-                  <h2 className="text-[10px] font-bold font-sans text-blue-900 border-b border-slate-300 uppercase tracking-wide pb-0.5 mb-1.5">Skills</h2>
-                  <div className="grid grid-cols-12 gap-y-1 font-sans text-[8.5px]">
+              {previewSkillRows.length > 0 && (
+                <div>
+                  <SectionHeader title="Skills" />
+                  <div className="space-y-1">
+                    {previewSkillRows.map(([label, items]) => (
+                      <div key={label} className="grid grid-cols-[80px_1fr] gap-3 text-[11px] leading-snug">
+                        <div className="text-right text-black">{label}</div>
+                        <div className="text-black">{items.join(', ')}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="hidden">
                     {tailoredResume.skills.languages?.length > 0 && (
                       <>
                         <div className="col-span-3 font-bold text-slate-800">Languages:</div>
@@ -817,17 +1039,28 @@ export default function TailorWizard({ onNavigate }) {
               {/* Education */}
               {tailoredResume.education && tailoredResume.education.length > 0 && (
                 <div>
-                  <h2 className="text-[10px] font-bold font-sans text-blue-900 border-b border-slate-300 uppercase tracking-wide pb-0.5 mb-1.5">Education</h2>
-                  <div className="flex flex-col gap-2">
+                  <SectionHeader title="Education" />
+                  <div className="flex flex-col gap-1">
                     {tailoredResume.education.map((edu, eduIdx) => (
-                      <div key={eduIdx} className="flex justify-between items-baseline font-sans text-[9px]">
+                      <div key={eduIdx} className="grid grid-cols-[80px_1fr] gap-3 text-[11px] leading-snug">
+                        <div className="text-right text-black">{edu.graduation_date}</div>
                         <div>
-                          <span className="font-bold text-slate-800">{edu.degree}{edu.field_of_study ? ` in ${edu.field_of_study}` : ''}</span>
-                          <div className="italic text-slate-600 text-[8.5px] mt-0.5">{edu.institution}</div>
+                          <span className="font-bold text-black">{edu.degree}{edu.field_of_study ? ` in ${edu.field_of_study}` : ''}</span>
+                          {edu.institution && <span>, <span className="italic">{edu.institution}</span></span>}
+                          {edu.location && <span>, {edu.location}</span>}
                         </div>
-                        <span className="text-slate-500 font-medium">{edu.graduation_date}</span>
                       </div>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {tailoredResume.spoken_languages?.length > 0 && (
+                <div>
+                  <SectionHeader title="Languages" />
+                  <div className="grid grid-cols-[80px_1fr] gap-3 text-[11px] leading-snug">
+                    <div className="text-right text-black">Fluent</div>
+                    <div className="text-black">{tailoredResume.spoken_languages.join(', ')}</div>
                   </div>
                 </div>
               )}
